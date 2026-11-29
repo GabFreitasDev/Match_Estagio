@@ -40,6 +40,9 @@ Dica: a extensão **Thunder Client** do VS Code monta essas requisições sem se
 | Primeira requisição demora alguns segundos | O banco gratuito pode suspender sem uso; a seguinte é rápida |
 | `Token ausente` no PowerShell | A variável `$h` está vazia: refaça o login na mesma janela |
 
+## Quando o banco for atualizado
+A Frente 1 avisa no grupo. Para você, nada muda no banco (ele é compartilhado): faça `git pull`, rode `npm install` e reinicie a API (`Ctrl+C` e `npm run dev`). **Não rode scripts de `db/migrations` por conta própria.**
+
 ## Regras do banco compartilhado
 - **Não rodar** `npm run db:reset` (apaga tudo) sem combinar com o grupo.
 - Mudanças em tabelas: avisar a Frente 1 e registrar em `db/schema.sql`.

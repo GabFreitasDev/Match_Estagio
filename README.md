@@ -25,7 +25,8 @@ Contrato das rotas: [`docs/API.md`](docs/API.md).
 ## Estrutura
 
 ```
-db/schema.sql              modelo de dados v2 (10 tabelas, restrições, índices, carga de habilidades)
+db/schema.sql              Modelo Relacional v2 corrigido (9 tabelas, regras, gatilhos, índices, carga de habilidades)
+db/migrations/             scripts para ATUALIZAR um banco que já existe (ex.: 001_modelo_relacional_v2_corrigido.sql)
 scripts/init-db.js         criação do banco (db:init) e reset (db:reset)
 src/app.js                 rotas e tratamento de erros
 src/db.js                  conexão com o PostgreSQL
@@ -35,10 +36,11 @@ src/routes/habilidades.js  listagem (CRUD completo é da Frente 2)
 src/routes/vagas.js        UC07: publicar, editar, status, listar com filtros
 docs/API.md                contrato da API (Frentes 2, 3 e 4)
 docs/ONBOARDING.md         passo a passo para conectar e resolver erros comuns
+docs/ATUALIZAR_BANCO_PGADMIN.md   como aplicar uma migração no banco pelo pgAdmin 4 (Frente 1)
 ```
 
 ## Para as outras frentes
 - Use `src/db.js` para acessar o banco e `src/middleware/auth.js` para proteger rotas.
 - Em rota autenticada, `req.user = { id, tipo }`.
 - Erros seguem `{ "erro": "mensagem" }` (validação traz também `detalhes`).
-- Mudanças no schema: combinar com a Frente 1 e registrar em `db/schema.sql`.
+- Mudanças no schema: combinar com a Frente 1. Cada mudança vira um arquivo numerado em `db/migrations/` **e** é refletida em `db/schema.sql`.

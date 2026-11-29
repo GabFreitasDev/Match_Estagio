@@ -23,7 +23,7 @@ app.use((err, _req, res, _next) => {
   }
   if (err.code === '23505') return res.status(409).json({ erro: 'Registro já existe (e-mail, CNPJ ou outro campo único).' });
   if (err.code === '23503') return res.status(400).json({ erro: 'Referência inválida (ex.: habilidade inexistente).' });
-  if (err.code === '23514') return res.status(400).json({ erro: 'Dados violam uma regra do banco.', detalhe: err.constraint });
+  if (err.code === '23514') return res.status(400).json({ erro: 'Dados violam uma regra do banco.', detalhe: err.constraint || err.message });
   console.error(err);
   res.status(500).json({ erro: 'Erro interno do servidor.' });
 });

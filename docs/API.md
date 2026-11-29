@@ -52,21 +52,31 @@ Resposta: `{ total, page, limit, vagas: [...] }`, mais recentes primeiro.
   "cidade": "Recife", "uf": "PE",
   "carga_horaria_semanal": 30,
   "valor_bolsa": 1500,
-  "beneficios": "VT, VR",
+  "beneficios": ["VT", "VR"],
   "qtd_vagas": 2,
   "prazo_inscricao": "2026-11-30",
   "status_vaga": "ABERTA",
   "habilidades": [
-    { "id_habilidade": 1, "nivel_minimo": 3, "obrigatoria": true, "peso_match": 2 },
+    { "id_habilidade": 1, "nivel_minimo": 3, "obrigatoria": true, "peso_match": 8 },
     { "id_habilidade": 11 }
   ]
 }
 ```
-Obrigatórios: `titulo`, `descricao`, `modelo_trabalho`. `status_vaga` aceita RASCUNHO (padrão) ou ABERTA; para abrir, `prazo_inscricao` deve ser hoje ou depois. Datas no formato `AAAA-MM-DD`. Defaults de habilidade: `nivel_minimo` 1, `obrigatoria` false, `peso_match` 1.
+**Só `titulo` é obrigatório para salvar um RASCUNHO.** Para sair de rascunho (abrir a vaga) é preciso ter `modelo_trabalho`, `curso_desejado` e `prazo_inscricao`; `prazo_inscricao` deve ser hoje ou depois. Datas no formato `AAAA-MM-DD`.
 
-**Ciclo de status:** `RASCUNHO → ABERTA ⇄ PAUSADA → ENCERRADA` (RASCUNHO também pode ir direto para ENCERRADA; ENCERRADA é final e não pode ser editada). Transição inválida devolve 409. Ao abrir pela primeira vez, `data_publicacao` é preenchida.
+Limites: `carga_horaria_semanal` de 1 a 40, `periodo_minimo` > 0, `valor_bolsa` >= 0, `qtd_vagas` >= 1, `nivel_minimo` de 1 a 5, **`peso_match` inteiro de 1 a 10** (padrão 1). `beneficios` é uma **lista de textos** (tabela `vaga_beneficio`); no `PUT`, `beneficios` e `habilidades` substituem a lista inteira.
 
-**Objeto de vaga:** todos os campos da tabela `vaga` + `empresa_nome` + `habilidades: [{ id_habilidade, nome, categoria, nivel_minimo, obrigatoria, peso_match }]`. Datas vêm como `AAAA-MM-DD` e valores numéricos como número.
+**Ciclo de status da vaga:** `RASCUNHO → ABERTA ⇄ PAUSADA → ENCERRADA` (RASCUNHO também pode ir direto para ENCERRADA; ENCERRADA é final e não pode ser editada). Transição inválida devolve 409. Ao abrir pela primeira vez, `data_publicacao` é preenchida. Vaga publicada não pode perder `modelo_trabalho`, `curso_desejado` nem `prazo_inscricao`.
+
+**Objeto de vaga:** todos os campos da tabela `vaga` + `empresa_nome` + `beneficios: ["VT", "VR"]` + `habilidades: [{ id_habilidade, nome, categoria, nivel_minimo, obrigatoria, peso_match }]`. Datas vêm como `AAAA-MM-DD` e valores numéricos como número.
 
 ## Para a Frente 2 (recomendação e candidatura)
-A tabela `vaga_habilidade` já traz `obrigatoria` e `peso_match` para o cálculo de `taxa_match`, e `candidato_habilidade` (nível e anos) fica com a Frente 2. A regra de candidatura única por vaga já está no banco (`uq_candidatura`).
+- `vaga_habilidade` traz `obrigatoria` e `peso_match` (1 a 10) para o cálculo de `taxa_match`; `candidato_habilidade` (nível 1 a 5 e anos de experiência) fica com a Frente 2. **Não há valor padrão para `nivel`:** informe sempre.
+- **Status da candidatura:** `SALVA → APLICADA → TESTES → ENTREVISTA → FINALIZADA`. O banco só aceita avançar **para a etapa seguinte** (gatilho `trg_candidatura_status`): pular ou voltar etapa gera erro, e `data_atualizacao` é preenchida automaticamente. Mover o cartão dentro da mesma coluna (mudar `posicao_kanban`) é permitido.
+- Candidatura única por vaga: restrição `uq_candidatura (id_candidato, id_vaga)`.
+- `taxa_match` é um número de 0 a 100 (nulo até ser calculado).
+
+## Para a Frente 4 (IA, fórum, importação)
+- O modelo **não tem mais as tabelas `duvida` e `alerta`**. Só existe `resumo_duvidas` (resumo gerado pela IA + resposta oficial da empresa).
+- Em `resumo_duvidas` são obrigatórios `tema_principal`, `modelo_ia` e `qtd_duvidas` (>= 1). A resposta é preenchida em bloco: `resposta_oficial`, `respondido_em` e `id_empresa_resposta` juntos, e a empresa deve ser a **dona da vaga** (gatilho `trg_resumo_empresa`).
+- Vaga **EXTERNA**: exige `plataforma_origem`, `url_origem` (única) e `data_importacao`, e a empresa deve existir (use `origem_cadastro = 'IMPORTADA'`, sem cnpj/email/senha). Vaga INTERNA não pode ter esses campos.

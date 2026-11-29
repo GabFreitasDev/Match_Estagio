@@ -10,7 +10,7 @@ const uf = z.string().length(2).transform((s) => s.toUpperCase());
 const empresaSchema = z.object({
   razao_social: z.string().min(2).max(200),
   cnpj: z.string().transform((s) => s.replace(/\D/g, '')).refine((s) => s.length === 14, 'CNPJ deve ter 14 dígitos.'),
-  email: z.string().email().max(150).transform((s) => s.toLowerCase()),
+  email: z.string().email().max(255).transform((s) => s.toLowerCase()),
   senha,
   setor: z.string().max(100).optional(),
   site: z.string().max(255).optional(),
@@ -19,11 +19,11 @@ const empresaSchema = z.object({
 
 const candidatoSchema = z.object({
   nome: z.string().min(2).max(150),
-  email: z.string().email().max(150).transform((s) => s.toLowerCase()),
+  email: z.string().email().max(255).transform((s) => s.toLowerCase()),
   senha,
-  curso: z.string().min(2).max(120),
+  curso: z.string().min(2).max(100),
   instituicao: z.string().max(150).optional(),
-  periodo_atual: z.number().int().min(1).max(20).optional(),
+  periodo_atual: z.number().int().min(1).optional(),
   cidade: z.string().max(100).optional(),
   uf: uf.optional(),
   link_perfil: z.string().max(255).optional(),
@@ -62,8 +62,8 @@ router.post('/candidatos/cadastro', async (req, res, next) => {
     const hash = await bcrypt.hash(d.senha, 10);
     const { rows } = await pool.query(
       `INSERT INTO candidato (nome, email, senha_hash, curso, instituicao, periodo_atual,
-                              cidade, uf, link_perfil, aceite_lgpd, aceite_lgpd_em)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE,NOW())
+                              cidade, uf, link_perfil, aceite_lgpd)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)
        RETURNING id_candidato, nome, email, curso, instituicao, periodo_atual, cidade, uf, link_perfil`,
       [d.nome, d.email, hash, d.curso, d.instituicao ?? null, d.periodo_atual ?? null,
        d.cidade ?? null, d.uf ?? null, d.link_perfil ?? null]

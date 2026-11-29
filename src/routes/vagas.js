@@ -9,31 +9,36 @@ const habilidadeVaga = z.object({
   id_habilidade: z.number().int().positive(),
   nivel_minimo: z.number().int().min(1).max(5).default(1),
   obrigatoria: z.boolean().default(false),
-  peso_match: z.number().positive().max(99).default(1),
+  peso_match: z.number().int().min(1).max(10).default(1),
 });
 
+// Só o título é obrigatório para salvar um RASCUNHO.
+// Para sair de rascunho: modelo_trabalho, curso_desejado e prazo_inscricao (UC07).
 const vagaSchema = z.object({
-  titulo: z.string().min(3).max(150),
-  descricao: z.string().min(10),
+  titulo: z.string().min(3).max(200),
+  descricao: z.string().nullish(),
   atividades: z.string().nullish(),
-  curso_desejado: z.string().max(120).nullish(),
-  periodo_minimo: z.number().int().min(1).max(20).nullish(),
-  modelo_trabalho: z.enum(['PRESENCIAL', 'HIBRIDO', 'REMOTO']),
+  curso_desejado: z.string().max(100).nullish(),
+  periodo_minimo: z.number().int().min(1).nullish(),
+  modelo_trabalho: z.enum(['PRESENCIAL', 'HIBRIDO', 'REMOTO']).nullish(),
   cidade: z.string().max(100).nullish(),
   uf: z.string().length(2).transform((s) => s.toUpperCase()).nullish(),
-  carga_horaria_semanal: z.number().int().min(1).max(30).nullish(),
+  carga_horaria_semanal: z.number().int().min(1).max(40).nullish(),
   valor_bolsa: z.number().min(0).nullish(),
-  beneficios: z.string().nullish(),
   qtd_vagas: z.number().int().min(1).default(1),
   prazo_inscricao: data.nullish(),
   status_vaga: z.enum(['RASCUNHO', 'ABERTA']).optional(),
+  beneficios: z.array(z.string().trim().min(1).max(100)).optional(),
   habilidades: z.array(habilidadeVaga).optional(),
 });
 
 const CAMPOS = [
   'titulo', 'descricao', 'atividades', 'curso_desejado', 'periodo_minimo', 'modelo_trabalho',
-  'cidade', 'uf', 'carga_horaria_semanal', 'valor_bolsa', 'beneficios', 'qtd_vagas', 'prazo_inscricao',
+  'cidade', 'uf', 'carga_horaria_semanal', 'valor_bolsa', 'qtd_vagas', 'prazo_inscricao',
 ];
+
+// Campos obrigatórios para uma vaga INTERNA sair de RASCUNHO
+const OBRIGATORIOS_PUBLICAR = ['modelo_trabalho', 'curso_desejado', 'prazo_inscricao'];
 
 // RASCUNHO -> ABERTA <-> PAUSADA -> ENCERRADA (final)
 const TRANSICOES = {
@@ -47,6 +52,8 @@ const hoje = () => new Date().toLocaleDateString('en-CA');
 
 const SELECT_VAGA = `
   SELECT v.*, e.razao_social AS empresa_nome,
+    (SELECT COALESCE(json_agg(b.beneficio ORDER BY b.beneficio), '[]'::json)
+       FROM vaga_beneficio b WHERE b.id_vaga = v.id_vaga) AS beneficios,
     (SELECT COALESCE(json_agg(json_build_object(
         'id_habilidade', h.id_habilidade, 'nome', h.nome, 'categoria', h.categoria,
         'nivel_minimo', vh.nivel_minimo, 'obrigatoria', vh.obrigatoria, 'peso_match', vh.peso_match
@@ -69,9 +76,16 @@ async function salvarHabilidades(client, idVaga, lista) {
   }
 }
 
-function prazoValidoParaAbrir(prazo) {
-  return prazo && String(prazo).slice(0, 10) >= hoje();
+async function salvarBeneficios(client, idVaga, lista) {
+  await client.query('DELETE FROM vaga_beneficio WHERE id_vaga = $1', [idVaga]);
+  for (const b of new Set(lista)) {
+    await client.query('INSERT INTO vaga_beneficio (id_vaga, beneficio) VALUES ($1,$2)', [idVaga, b]);
+  }
 }
+
+const faltandoParaPublicar = (v) => OBRIGATORIOS_PUBLICAR.filter((c) => !v[c]);
+const prazoValidoParaAbrir = (prazo) => prazo && String(prazo).slice(0, 10) >= hoje();
+const erroPublicar = (faltam) => `Para sair de rascunho, preencha: ${faltam.join(', ')}.`;
 
 async function buscarVaga(id) {
   const { rows } = await pool.query(`${SELECT_VAGA} WHERE v.id_vaga = $1`, [id]);
@@ -124,7 +138,7 @@ router.get('/minhas', auth('EMPRESA'), async (req, res, next) => {
     let extra = '';
     if (req.query.status) { params.push(String(req.query.status).toUpperCase()); extra = ' AND v.status_vaga = $2'; }
     const { rows } = await pool.query(
-      `${SELECT_VAGA} WHERE v.id_empresa = $1${extra} ORDER BY v.criado_em DESC`, params
+      `${SELECT_VAGA} WHERE v.id_empresa = $1${extra} ORDER BY v.id_vaga DESC`, params
     );
     res.json(rows);
   } catch (e) { next(e); }
@@ -142,13 +156,17 @@ router.get('/:id(\\d+)', authOpcional, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// ---- UC07: publicar vaga ----
+// ---- UC07: criar vaga (rascunho ou já aberta) ----
 router.post('/', auth('EMPRESA'), async (req, res, next) => {
   const client = await pool.connect();
   try {
     const d = vagaSchema.parse(req.body);
-    if (d.status_vaga === 'ABERTA' && !prazoValidoParaAbrir(d.prazo_inscricao)) {
-      return res.status(400).json({ erro: 'Para publicar, informe prazo_inscricao igual ou posterior a hoje.' });
+    if (d.status_vaga === 'ABERTA') {
+      const faltam = faltandoParaPublicar(d);
+      if (faltam.length) return res.status(400).json({ erro: erroPublicar(faltam) });
+      if (!prazoValidoParaAbrir(d.prazo_inscricao)) {
+        return res.status(400).json({ erro: 'Para publicar, informe prazo_inscricao igual ou posterior a hoje.' });
+      }
     }
     const cols = [], ph = [], vals = [];
     for (const c of CAMPOS) if (d[c] !== undefined) { vals.push(d[c]); cols.push(c); ph.push(`$${vals.length}`); }
@@ -161,6 +179,7 @@ router.post('/', auth('EMPRESA'), async (req, res, next) => {
       `INSERT INTO vaga (${cols.join(',')}) VALUES (${ph.join(',')}) RETURNING id_vaga`, vals
     );
     if (d.habilidades?.length) await salvarHabilidades(client, rows[0].id_vaga, d.habilidades);
+    if (d.beneficios?.length) await salvarBeneficios(client, rows[0].id_vaga, d.beneficios);
     await client.query('COMMIT');
     res.status(201).json(await buscarVaga(rows[0].id_vaga));
   } catch (e) {
@@ -169,7 +188,7 @@ router.post('/', auth('EMPRESA'), async (req, res, next) => {
   } finally { client.release(); }
 });
 
-// ---- Editar vaga (parcial). Se "habilidades" vier, substitui a lista inteira ----
+// ---- Editar vaga (parcial). "habilidades" e "beneficios" substituem a lista inteira ----
 router.put('/:id(\\d+)', auth('EMPRESA'), async (req, res, next) => {
   const client = await pool.connect();
   try {
@@ -181,7 +200,14 @@ router.put('/:id(\\d+)', auth('EMPRESA'), async (req, res, next) => {
 
     const sets = [], vals = [];
     for (const c of CAMPOS) if (d[c] !== undefined) { vals.push(d[c]); sets.push(`${c} = $${vals.length}`); }
-    if (!sets.length && !d.habilidades) return res.status(400).json({ erro: 'Nenhum campo para atualizar.' });
+    if (!sets.length && !d.habilidades && !d.beneficios) {
+      return res.status(400).json({ erro: 'Nenhum campo para atualizar.' });
+    }
+    // vaga já publicada não pode perder os campos essenciais
+    if (atual.status_vaga !== 'RASCUNHO') {
+      const faltam = faltandoParaPublicar({ ...atual, ...d });
+      if (faltam.length) return res.status(400).json({ erro: `Vaga publicada não pode ficar sem: ${faltam.join(', ')}.` });
+    }
 
     await client.query('BEGIN');
     if (sets.length) {
@@ -189,6 +215,7 @@ router.put('/:id(\\d+)', auth('EMPRESA'), async (req, res, next) => {
       await client.query(`UPDATE vaga SET ${sets.join(', ')} WHERE id_vaga = $${vals.length}`, vals);
     }
     if (d.habilidades) await salvarHabilidades(client, req.params.id, d.habilidades);
+    if (d.beneficios) await salvarBeneficios(client, req.params.id, d.beneficios);
     await client.query('COMMIT');
     res.json(await buscarVaga(req.params.id));
   } catch (e) {
@@ -206,6 +233,10 @@ router.patch('/:id(\\d+)/status', auth('EMPRESA'), async (req, res, next) => {
     if (v.id_empresa !== req.user.id) return res.status(403).json({ erro: 'Esta vaga pertence a outra empresa.' });
     if (!TRANSICOES[v.status_vaga].includes(status)) {
       return res.status(409).json({ erro: `Transição inválida: ${v.status_vaga} -> ${status}.` });
+    }
+    if (v.origem === 'INTERNA') {
+      const faltam = faltandoParaPublicar(v);
+      if (faltam.length) return res.status(400).json({ erro: erroPublicar(faltam) });
     }
     if (status === 'ABERTA' && !prazoValidoParaAbrir(v.prazo_inscricao)) {
       return res.status(400).json({ erro: 'Defina um prazo_inscricao igual ou posterior a hoje antes de abrir a vaga.' });
