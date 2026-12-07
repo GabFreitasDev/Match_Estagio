@@ -1,6 +1,7 @@
 const { GoogleGenAI } = require('@google/genai');
 
-const MODELO_PADRAO = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').slice(0, 60);
+const MODELO_PADRAO = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').slice(0, 60);
+const MODELOS_FALLBACK = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
 const MODELOS_VALIDOS = new Set(['PRESENCIAL', 'HIBRIDO', 'REMOTO']);
 
 function criarClienteGemini() {
@@ -41,24 +42,49 @@ function extrairJsonResposta(texto) {
   }
 }
 
+function formatarErroGemini(e) {
+  const bruto = String(e?.message || 'Erro desconhecido no Gemini');
+  try {
+    const parsed = JSON.parse(bruto);
+    if (parsed?.error?.message) return parsed.error.message;
+  } catch { /* usa bruto */ }
+  return bruto;
+}
+
+function ehModeloIndisponivel(e) {
+  const msg = String(e?.message || '');
+  return e?.status === 404 || /NOT_FOUND|no longer available|not found/i.test(msg);
+}
+
 async function chamarGeminiJson(prompt) {
   const ai = criarClienteGemini();
-  try {
-    const response = await ai.models.generateContent({
-      model: MODELO_PADRAO,
-      contents: prompt,
-      config: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-      },
-    });
-    return extrairJsonResposta(response.text);
-  } catch (e) {
-    if (e.status) throw e;
-    const err = new Error(`Falha ao consultar o serviço de IA (Gemini): ${e.message}`);
-    err.status = 502;
-    throw err;
+  const candidatosModelo = process.env.GEMINI_MODEL
+    ? [MODELO_PADRAO]
+    : Array.from(new Set([MODELO_PADRAO, ...MODELOS_FALLBACK]));
+
+  let ultimoErro;
+  for (const modelo of candidatosModelo) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelo,
+        contents: prompt,
+        config: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      });
+      return { dados: extrairJsonResposta(response.text), modeloUtilizado: modelo.slice(0, 60) };
+    } catch (e) {
+      if (e.status && e.status >= 500 && e.status !== 502) throw e;
+      ultimoErro = e;
+      if (!ehModeloIndisponivel(e)) break;
+    }
   }
+
+  if (ultimoErro?.status === 502) throw ultimoErro;
+  const err = new Error(`Falha ao consultar o serviço de IA (Gemini): ${formatarErroGemini(ultimoErro)}`);
+  err.status = 502;
+  throw err;
 }
 
 async function obterTextoUrl(url) {
@@ -167,7 +193,7 @@ Texto da vaga:
 ${String(texto_vaga).slice(0, 15000)}
 """`;
 
-  const bruto = await chamarGeminiJson(prompt);
+  const { dados: bruto, modeloUtilizado } = await chamarGeminiJson(prompt);
   const empBruta = bruto.empresa || {};
   const vagaBruta = bruto.vaga || {};
 
@@ -220,7 +246,7 @@ ${String(texto_vaga).slice(0, 15000)}
   }
 
   return {
-    modelo_ia: MODELO_PADRAO,
+    modelo_ia: modeloUtilizado,
     empresa: {
       razao_social: cortar(empBruta.razao_social, 200) || 'Empresa não informada',
       setor: cortar(empBruta.setor, 100),
@@ -263,7 +289,7 @@ Curso desejado: ${vaga.curso_desejado || 'Não informado'}
 Dúvidas enviadas (${duvidas.length}):
 ${listaNumerada}`;
 
-  const bruto = await chamarGeminiJson(prompt);
+  const { dados: bruto, modeloUtilizado } = await chamarGeminiJson(prompt);
   const tema_principal = cortar(bruto.tema_principal, 150) || 'Dúvidas gerais sobre a vaga';
   const texto_resumo = bruto.texto_resumo ? String(bruto.texto_resumo).trim() : '';
 
@@ -276,7 +302,7 @@ ${listaNumerada}`;
   return {
     tema_principal,
     texto_resumo,
-    modelo_ia: MODELO_PADRAO,
+    modelo_ia: modeloUtilizado,
   };
 }
 
