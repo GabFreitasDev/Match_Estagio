@@ -2,6 +2,8 @@ const router = require('express').Router();
 const { z } = require('zod');
 const pool = require('../db');
 const { auth, authOpcional } = require('../middleware/auth');
+const { recomendarVagas, calcularMatchParaCandidatoEVaga } = require('../services/matchService');
+const { obterTextoUrl, extrairVagaExterna, resumirDuvidas } = require('../services/iaService');
 
 const data = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use o formato AAAA-MM-DD.');
 
@@ -30,6 +32,20 @@ const vagaSchema = z.object({
   status_vaga: z.enum(['RASCUNHO', 'ABERTA']).optional(),
   beneficios: z.array(z.string().trim().min(1).max(100)).optional(),
   habilidades: z.array(habilidadeVaga).optional(),
+});
+
+const importarVagaSchema = z.object({
+  url_origem: z.string().trim().url('Informe uma URL válida para importar a vaga.').max(2048),
+  texto_vaga: z.string().trim().min(20, 'O texto da vaga deve ter ao menos 20 caracteres.').max(20000).optional(),
+  plataforma_origem: z.string().trim().min(1).max(50).optional(),
+  adicionar_kanban: z.boolean().optional().default(false),
+});
+
+const gerarResumoSchema = z.object({
+  duvidas: z
+    .array(z.string().trim().min(3, 'Cada dúvida deve ter ao menos 3 caracteres.').max(1000))
+    .min(1, 'Envie pelo menos uma dúvida para resumir.')
+    .max(50, 'Máximo de 50 dúvidas por resumo.'),
 });
 
 const CAMPOS = [
@@ -98,8 +114,8 @@ async function buscarVaga(id) {
 router.get('/', async (req, res, next) => {
   try {
     const { curso, modelo_trabalho, uf, cidade, q, habilidades, bolsa_min } = req.query;
-    const page = Math.max(parseInt(req.query.page) || 1, 1);
-    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 50);
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
 
     const where = [`v.status_vaga = 'ABERTA'`, `(v.prazo_inscricao IS NULL OR v.prazo_inscricao >= CURRENT_DATE)`];
     const params = [];
@@ -110,7 +126,10 @@ router.get('/', async (req, res, next) => {
     if (uf) add('v.uf = ?', String(uf).toUpperCase());
     if (cidade) add('v.cidade ILIKE ?', `%${cidade}%`);
     if (q) { params.push(`%${q}%`); where.push(`(v.titulo ILIKE $${params.length} OR v.descricao ILIKE $${params.length})`); }
-    if (bolsa_min) add('v.valor_bolsa >= ?', Number(bolsa_min));
+    if (bolsa_min !== undefined && bolsa_min !== '') {
+      const bolsaNum = Number(bolsa_min);
+      if (!Number.isNaN(bolsaNum)) add('v.valor_bolsa >= ?', bolsaNum);
+    }
     if (habilidades) {
       const ids = String(habilidades).split(',').map(Number).filter(Number.isInteger);
       if (ids.length) add(
@@ -131,6 +150,14 @@ router.get('/', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---- Motor de recomendação (Frente 2) ----
+router.get('/recomendadas', auth('CANDIDATO'), async (req, res, next) => {
+  try {
+    const resultado = await recomendarVagas(pool, req.user.id, req.query);
+    res.json(resultado);
+  } catch (e) { next(e); }
+});
+
 // ---- Vagas da empresa logada (todos os status) ----
 router.get('/minhas', auth('EMPRESA'), async (req, res, next) => {
   try {
@@ -144,6 +171,153 @@ router.get('/minhas', auth('EMPRESA'), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---- Importação de vaga externa com IA (Frente 3) ----
+router.post('/importar', auth('CANDIDATO'), async (req, res, next) => {
+  let client;
+  try {
+    const d = importarVagaSchema.parse(req.body);
+
+    const existente = await pool.query(
+      'SELECT id_vaga FROM vaga WHERE url_origem = $1',
+      [d.url_origem]
+    );
+    if (existente.rows[0]) {
+      return res.status(409).json({
+        erro: 'Esta vaga externa já foi importada (URL de origem duplicada).',
+        id_vaga: existente.rows[0].id_vaga,
+      });
+    }
+
+    let textoFonte = d.texto_vaga || null;
+    if (!textoFonte) {
+      textoFonte = await obterTextoUrl(d.url_origem);
+      if (!textoFonte) {
+        return res.status(422).json({
+          erro: 'Não foi possível extrair o conteúdo diretamente da URL informada. Envie também o campo texto_vaga no corpo da requisição.',
+        });
+      }
+    }
+
+    const { rows: catalogo } = await pool.query(
+      'SELECT id_habilidade, nome, categoria FROM habilidade ORDER BY id_habilidade'
+    );
+
+    const extraido = await extrairVagaExterna({
+      url_origem: d.url_origem,
+      plataforma_origem: d.plataforma_origem,
+      texto_vaga: textoFonte,
+      habilidadesCatalogo: catalogo,
+    });
+
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    // Reusa ou cria empresa com origem_cadastro = 'IMPORTADA' (D3: sem cnpj/email/senha)
+    const empBusca = await client.query(
+      `SELECT id_empresa
+       FROM empresa
+       WHERE origem_cadastro = 'IMPORTADA'
+         AND LOWER(TRIM(razao_social)) = LOWER(TRIM($1))
+       LIMIT 1`,
+      [extraido.empresa.razao_social]
+    );
+
+    let idEmpresa;
+    let empresaImportadaCriada = false;
+    if (empBusca.rows[0]) {
+      idEmpresa = empBusca.rows[0].id_empresa;
+    } else {
+      const empIns = await client.query(
+        `INSERT INTO empresa (razao_social, setor, site, descricao, origem_cadastro)
+         VALUES ($1, $2, $3, $4, 'IMPORTADA')
+         RETURNING id_empresa`,
+        [
+          extraido.empresa.razao_social,
+          extraido.empresa.setor,
+          extraido.empresa.site,
+          extraido.empresa.descricao,
+        ]
+      );
+      idEmpresa = empIns.rows[0].id_empresa;
+      empresaImportadaCriada = true;
+    }
+
+    const v = extraido.vaga;
+    const vagaIns = await client.query(
+      `INSERT INTO vaga (
+         id_empresa, id_candidato_importador, titulo, descricao, atividades,
+         curso_desejado, periodo_minimo, modelo_trabalho, cidade, uf,
+         carga_horaria_semanal, valor_bolsa, qtd_vagas, data_publicacao, prazo_inscricao,
+         status_vaga, origem, plataforma_origem, url_origem, data_importacao
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         $6, $7, $8, $9, $10,
+         $11, $12, $13, CURRENT_DATE, $14,
+         'ABERTA', 'EXTERNA', $15, $16, CURRENT_TIMESTAMP
+       ) RETURNING id_vaga`,
+      [
+        idEmpresa,
+        req.user.id,
+        v.titulo,
+        v.descricao,
+        v.atividades,
+        v.curso_desejado,
+        v.periodo_minimo,
+        v.modelo_trabalho,
+        v.cidade,
+        v.uf,
+        v.carga_horaria_semanal,
+        v.valor_bolsa,
+        v.qtd_vagas,
+        v.prazo_inscricao,
+        v.plataforma_origem,
+        d.url_origem,
+      ]
+    );
+
+    const idVaga = vagaIns.rows[0].id_vaga;
+    if (extraido.habilidades.length) {
+      await salvarHabilidades(client, idVaga, extraido.habilidades);
+    }
+    if (extraido.beneficios.length) {
+      await salvarBeneficios(client, idVaga, extraido.beneficios);
+    }
+
+    let candidaturaCriada = null;
+    if (d.adicionar_kanban) {
+      const match = await calcularMatchParaCandidatoEVaga(client, req.user.id, idVaga);
+      const posRes = await client.query(
+        `SELECT COALESCE(MAX(posicao_kanban), -1) + 1 AS prox
+         FROM candidatura
+         WHERE id_candidato = $1 AND status = 'SALVA'`,
+        [req.user.id]
+      );
+      const candIns = await client.query(
+        `INSERT INTO candidatura (id_candidato, id_vaga, status, posicao_kanban, taxa_match)
+         VALUES ($1, $2, 'SALVA', $3, $4)
+         RETURNING id_candidatura, id_candidato, id_vaga, status, posicao_kanban, taxa_match, data_candidatura, data_atualizacao`,
+        [req.user.id, idVaga, posRes.rows[0].prox, match ? match.taxa_match : null]
+      );
+      candidaturaCriada = candIns.rows[0];
+    }
+
+    await client.query('COMMIT');
+
+    const vagaCompleta = await buscarVaga(idVaga);
+    res.status(201).json({
+      vaga: vagaCompleta,
+      empresa_importada_criada: empresaImportadaCriada,
+      modelo_ia: extraido.modelo_ia,
+      ...(candidaturaCriada ? { candidatura: candidaturaCriada } : {}),
+    });
+  } catch (e) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    next(e);
+  } finally {
+    if (client) client.release();
+  }
+});
+
 // ---- Detalhe (vaga não aberta só aparece para a empresa dona) ----
 router.get('/:id(\\d+)', authOpcional, async (req, res, next) => {
   try {
@@ -153,6 +327,111 @@ router.get('/:id(\\d+)', authOpcional, async (req, res, next) => {
       return res.status(404).json({ erro: 'Vaga não encontrada.' });
     }
     res.json(v);
+  } catch (e) { next(e); }
+});
+
+// ---- Candidaturas recebidas por uma vaga (empresa dona) ----
+router.get('/:id(\\d+)/candidaturas', auth('EMPRESA'), async (req, res, next) => {
+  try {
+    const { rows: vagaRows } = await pool.query(
+      'SELECT id_vaga, id_empresa, titulo FROM vaga WHERE id_vaga = $1',
+      [req.params.id]
+    );
+    const vaga = vagaRows[0];
+    if (!vaga) return res.status(404).json({ erro: 'Vaga não encontrada.' });
+    if (vaga.id_empresa !== req.user.id) {
+      return res.status(403).json({ erro: 'Esta vaga pertence a outra empresa.' });
+    }
+
+    const params = [req.params.id];
+    let filtroStatus = '';
+    if (req.query.status) {
+      params.push(String(req.query.status).toUpperCase());
+      filtroStatus = ' AND k.status = $2';
+    }
+
+    const { rows } = await pool.query(
+      `SELECT k.id_candidatura, k.id_vaga, k.status, k.posicao_kanban, k.taxa_match,
+              k.data_candidatura, k.data_atualizacao,
+              json_build_object(
+                'id_candidato', c.id_candidato,
+                'nome', c.nome,
+                'email', c.email,
+                'curso', c.curso,
+                'instituicao', c.instituicao,
+                'periodo_atual', c.periodo_atual,
+                'cidade', c.cidade,
+                'uf', c.uf,
+                'link_perfil', c.link_perfil
+              ) AS candidato,
+              (SELECT COALESCE(json_agg(json_build_object(
+                  'id_habilidade', h.id_habilidade,
+                  'nome', h.nome,
+                  'categoria', h.categoria,
+                  'nivel', ch.nivel,
+                  'anos_experiencia', ch.anos_experiencia
+                ) ORDER BY h.nome), '[]'::json)
+               FROM candidato_habilidade ch
+               JOIN habilidade h ON h.id_habilidade = ch.id_habilidade
+               WHERE ch.id_candidato = c.id_candidato) AS habilidades_candidato
+       FROM candidatura k
+       JOIN candidato c ON c.id_candidato = k.id_candidato
+       WHERE k.id_vaga = $1${filtroStatus}
+       ORDER BY k.taxa_match DESC NULLS LAST, k.data_candidatura DESC`,
+      params
+    );
+
+    res.json({
+      id_vaga: vaga.id_vaga,
+      titulo: vaga.titulo,
+      total: rows.length,
+      candidaturas: rows,
+    });
+  } catch (e) { next(e); }
+});
+
+// ---- Resumos de dúvidas da vaga (leitura + geração com IA) ----
+router.get('/:id(\\d+)/resumos-duvidas', authOpcional, async (req, res, next) => {
+  try {
+    const v = await buscarVaga(req.params.id);
+    const dono = req.user?.tipo === 'EMPRESA' && req.user.id === v?.id_empresa;
+    if (!v || (v.status_vaga !== 'ABERTA' && !dono)) {
+      return res.status(404).json({ erro: 'Vaga não encontrada.' });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT r.id_resumo, r.id_vaga, r.id_empresa_resposta,
+              e.razao_social AS empresa_resposta_nome,
+              r.texto_resumo, r.tema_principal, r.qtd_duvidas, r.modelo_ia,
+              r.gerado_em, r.resposta_oficial, r.respondido_em
+       FROM resumo_duvidas r
+       LEFT JOIN empresa e ON e.id_empresa = r.id_empresa_resposta
+       WHERE r.id_vaga = $1
+       ORDER BY r.gerado_em DESC, r.id_resumo DESC`,
+      [req.params.id]
+    );
+    res.json(rows);
+  } catch (e) { next(e); }
+});
+
+router.post('/:id(\\d+)/resumos-duvidas', auth(), async (req, res, next) => {
+  try {
+    const d = gerarResumoSchema.parse(req.body);
+    const v = await buscarVaga(req.params.id);
+    const dono = req.user?.tipo === 'EMPRESA' && req.user.id === v?.id_empresa;
+    if (!v || (v.status_vaga !== 'ABERTA' && !dono)) {
+      return res.status(404).json({ erro: 'Vaga não encontrada.' });
+    }
+
+    const resumo = await resumirDuvidas({ vaga: v, duvidas: d.duvidas });
+    const { rows } = await pool.query(
+      `INSERT INTO resumo_duvidas (id_vaga, texto_resumo, tema_principal, qtd_duvidas, modelo_ia)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id_resumo, id_vaga, id_empresa_resposta, texto_resumo, tema_principal,
+                 qtd_duvidas, modelo_ia, gerado_em, resposta_oficial, respondido_em`,
+      [v.id_vaga, resumo.texto_resumo, resumo.tema_principal, d.duvidas.length, resumo.modelo_ia]
+    );
+    res.status(201).json(rows[0]);
   } catch (e) { next(e); }
 });
 
