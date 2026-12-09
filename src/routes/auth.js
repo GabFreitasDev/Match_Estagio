@@ -5,33 +5,34 @@ const { z } = require('zod');
 const pool = require('../db');
 
 const senha = z.string().min(8, 'A senha deve ter ao menos 8 caracteres.').max(72);
-const uf = z.string().length(2).transform((s) => s.toUpperCase());
+const uf = z.string().trim().length(2).transform((s) => s.toUpperCase());
+const emailNormalizado = z.string().trim().email().max(255).transform((s) => s.toLowerCase());
 
 const empresaSchema = z.object({
-  razao_social: z.string().min(2).max(200),
+  razao_social: z.string().trim().min(2).max(200),
   cnpj: z.string().transform((s) => s.replace(/\D/g, '')).refine((s) => s.length === 14, 'CNPJ deve ter 14 dígitos.'),
-  email: z.string().email().max(255).transform((s) => s.toLowerCase()),
+  email: emailNormalizado,
   senha,
-  setor: z.string().max(100).optional(),
-  site: z.string().max(255).optional(),
-  descricao: z.string().optional(),
+  setor: z.string().trim().max(100).optional(),
+  site: z.string().trim().max(255).optional(),
+  descricao: z.string().trim().optional(),
 });
 
 const candidatoSchema = z.object({
-  nome: z.string().min(2).max(150),
-  email: z.string().email().max(255).transform((s) => s.toLowerCase()),
+  nome: z.string().trim().min(2).max(150),
+  email: emailNormalizado,
   senha,
-  curso: z.string().min(2).max(100),
-  instituicao: z.string().max(150).optional(),
+  curso: z.string().trim().min(2).max(100),
+  instituicao: z.string().trim().max(150).optional(),
   periodo_atual: z.number().int().min(1).optional(),
-  cidade: z.string().max(100).optional(),
+  cidade: z.string().trim().max(100).optional(),
   uf: uf.optional(),
-  link_perfil: z.string().max(255).optional(),
+  link_perfil: z.string().trim().max(255).optional(),
   aceite_lgpd: z.literal(true, { errorMap: () => ({ message: 'É necessário aceitar os termos da LGPD.' }) }),
 });
 
 const loginSchema = z.object({
-  email: z.string().email().transform((s) => s.toLowerCase()),
+  email: z.string().trim().email().transform((s) => s.toLowerCase()),
   senha: z.string().min(1),
   tipo: z.enum(['EMPRESA', 'CANDIDATO']),
 });
@@ -78,12 +79,28 @@ router.post('/login', async (req, res, next) => {
     const empresa = tipo === 'EMPRESA';
     const { rows } = await pool.query(
       empresa
-        ? 'SELECT id_empresa AS id, razao_social AS nome, senha_hash FROM empresa WHERE email = $1'
-        : 'SELECT id_candidato AS id, nome, senha_hash FROM candidato WHERE email = $1',
+        ? 'SELECT id_empresa AS id, razao_social AS nome, senha_hash FROM empresa WHERE LOWER(TRIM(email)) = $1'
+        : 'SELECT id_candidato AS id, nome, senha_hash FROM candidato WHERE LOWER(TRIM(email)) = $1',
       [email]
     );
     const u = rows[0];
-    const ok = u && u.senha_hash && (await bcrypt.compare(pwd, u.senha_hash));
+    if (!u) {
+      const outro = await pool.query(
+        empresa
+          ? 'SELECT 1 FROM candidato WHERE LOWER(TRIM(email)) = $1 LIMIT 1'
+          : 'SELECT 1 FROM empresa WHERE LOWER(TRIM(email)) = $1 LIMIT 1',
+        [email]
+      );
+      if (outro.rows[0]) {
+        return res.status(401).json({
+          erro: empresa
+            ? "Este e-mail está cadastrado como Candidato. Selecione a aba 'Candidato' para entrar."
+            : "Este e-mail está cadastrado como Empresa. Selecione a aba 'Empresa' para entrar.",
+        });
+      }
+      return res.status(401).json({ erro: 'E-mail ou senha inválidos.' });
+    }
+    const ok = Boolean(u.senha_hash && (await bcrypt.compare(pwd, u.senha_hash)));
     if (!ok) return res.status(401).json({ erro: 'E-mail ou senha inválidos.' });
     res.json({ token: gerarToken(u.id, tipo), usuario: { id: u.id, nome: u.nome, tipo } });
   } catch (e) { next(e); }

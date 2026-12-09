@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { formatarErroApi } from '../lib/api';
@@ -12,6 +12,7 @@ export function CadastroPage() {
   const navigate = useNavigate();
 
   const [tipo, setTipo] = useState<TipoUsuario>('CANDIDATO');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [erroForm, setErroForm] = useState<string | null>(null);
 
@@ -168,17 +169,27 @@ export function CadastroPage() {
                   <label htmlFor="cad-senha" className="mb-1.5 block text-sm font-medium text-charcoal">
                     Senha (mín. 8 caracteres) *
                   </label>
-                  <input
-                    id="cad-senha"
-                    type="password"
-                    required
-                    minLength={8}
-                    maxLength={72}
-                    autoComplete="new-password"
-                    value={candSenha}
-                    onChange={(e) => setCandSenha(e.target.value)}
-                    className="field-input"
-                  />
+                  <div className="relative">
+                    <input
+                      id="cad-senha"
+                      type={mostrarSenha ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      maxLength={72}
+                      autoComplete="new-password"
+                      value={candSenha}
+                      onChange={(e) => setCandSenha(e.target.value)}
+                      className="field-input !pr-11"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMostrarSenha((v) => !v)}
+                      aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[6px] p-1.5 text-steel hover:bg-surface hover:text-ink"
+                    >
+                      {mostrarSenha ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -346,17 +357,27 @@ export function CadastroPage() {
                   <label htmlFor="emp-senha" className="mb-1.5 block text-sm font-medium text-charcoal">
                     Senha (mín. 8 caracteres) *
                   </label>
-                  <input
-                    id="emp-senha"
-                    type="password"
-                    required
-                    minLength={8}
-                    maxLength={72}
-                    autoComplete="new-password"
-                    value={empSenha}
-                    onChange={(e) => setEmpSenha(e.target.value)}
-                    className="field-input"
-                  />
+                  <div className="relative">
+                    <input
+                      id="emp-senha"
+                      type={mostrarSenha ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      maxLength={72}
+                      autoComplete="new-password"
+                      value={empSenha}
+                      onChange={(e) => setEmpSenha(e.target.value)}
+                      className="field-input !pr-11"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMostrarSenha((v) => !v)}
+                      aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[6px] p-1.5 text-steel hover:bg-surface hover:text-ink"
+                    >
+                      {mostrarSenha ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 

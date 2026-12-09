@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { formatarErroApi } from '../lib/api';
@@ -15,6 +15,7 @@ export function LoginPage() {
   const [tipo, setTipo] = useState<TipoUsuario>('CANDIDATO');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [erroForm, setErroForm] = useState<string | null>(null);
 
@@ -96,17 +97,27 @@ export function LoginPage() {
             <label htmlFor="login-senha" className="mb-1.5 block text-sm font-medium text-charcoal">
               Senha
             </label>
-            <input
-              id="login-senha"
-              name="senha"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={senha}
-              onChange={(e) => setSenha(e.target.value)}
-              placeholder="Sua senha"
-              className="field-input"
-            />
+            <div className="relative">
+              <input
+                id="login-senha"
+                name="senha"
+                type={mostrarSenha ? 'text' : 'password'}
+                required
+                autoComplete="current-password"
+                value={senha}
+                onChange={(e) => setSenha(e.target.value)}
+                placeholder="Sua senha"
+                className="field-input !pr-11"
+              />
+              <button
+                type="button"
+                onClick={() => setMostrarSenha((v) => !v)}
+                aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[6px] p-1.5 text-steel hover:bg-surface hover:text-ink"
+              >
+                {mostrarSenha ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           {erroForm && (

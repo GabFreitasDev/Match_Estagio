@@ -39,7 +39,7 @@ Plataforma web completa para aproximar **estudantes (candidatos)** e **empresas*
    - `JWT_SECRET=...` (qualquer texto longo e aleatório)
    - `JWT_EXPIRES_IN=8h`
    - `GEMINI_API_KEY=...` (sua chave do Google AI Studio)
-   - `GEMINI_MODEL=gemini-2.5-flash` *(opcional — se não for informado, o padrão no código é `gemini-2.5-flash`)*
+   - `GEMINI_MODEL=gemini-3.5-flash-lite` *(opcional — se não for informado, o padrão no código é `gemini-3.5-flash-lite`)*
 
 ### Front-end (`frontend/` — opcional)
 
