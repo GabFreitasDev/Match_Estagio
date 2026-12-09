@@ -148,6 +148,6 @@ docs/
 
 - `npm run dev` — sobe a API com `--watch`
 - `npm start` — sobe a API em modo normal
-- `node scripts/check-db.js` — valida a conexão com o Neon
+- `node scripts/check-db.js` — valida a conexão com o Neon.
 
 Mais detalhes de contrato e payloads em [`docs/API.md`](docs/API.md) e solução de problemas em [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
